@@ -584,7 +584,7 @@ func TestRunFullyConfigurableGen2SolutionSchematics(t *testing.T) {
 	// need to ignore because of a provider issue: https://github.com/IBM-Cloud/terraform-provider-ibm/issues/6330
 	options.IgnoreUpdates = testhelper.Exemptions{
 		List: []string{
-			"module.kibana_code_engine_app[0].ibm_code_engine_app.ce_app",
+			"ibm_code_engine_app.kibana[0]",
 		},
 	}
 

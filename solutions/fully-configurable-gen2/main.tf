@@ -360,7 +360,9 @@ locals {
   # Hostname of the Private Path endpoint that Code Engine resolves. The .internal top-level domain is exempt from
   # Private Path's domain ownership verification, so no DNS records are needed.
   kibana_private_path_endpoint = "es.${local.prefix}kibana.internal"
-  kibana_scripts_dir           = "/kibana-scripts"
+  # Name of the Code Engine Private Path connection (an allowed outbound destination) to that endpoint.
+  kibana_private_path_destination_name = "${local.prefix}kibana-es"
+  kibana_scripts_dir                   = "/kibana-scripts"
 }
 
 # Dedicated VPC for the VPE gateway and the two load balancers.
@@ -441,24 +443,30 @@ resource "ibm_is_security_group_rule" "kibana_allow_all_outbound" {
   remote    = "0.0.0.0/0"
 }
 
-resource "ibm_is_virtual_endpoint_gateway" "kibana_es_vpe" {
-  count = var.enable_kibana_dashboard ? 1 : 0
-  name  = "${local.prefix}kibana-es-vpe"
-  target {
-    crn           = local.elasticsearch_crn
-    resource_type = "provider_cloud_service"
-  }
-  vpc             = module.kibana_vpc[0].vpc_id
-  resource_group  = module.resource_group.resource_group_id
-  security_groups = [ibm_is_security_group.kibana_sg[0].id]
-
-  ips {
-    subnet = module.kibana_vpc[0].subnet_zone_list[0].id
-    name   = "${local.prefix}kibana-es-vpe-ip"
-  }
+locals {
+  kibana_es_vpe_name = "${local.prefix}kibana-es-vpe"
 }
 
-# Passes TCP through to the VPE gateway's IP, for the Private Path NLB to target.
+module "kibana_es_vpe" {
+  count              = var.enable_kibana_dashboard ? 1 : 0
+  source             = "terraform-ibm-modules/vpe-gateway/ibm"
+  version            = "5.6.6"
+  region             = var.region
+  prefix             = "${local.prefix}kibana"
+  vpc_id             = module.kibana_vpc[0].vpc_id
+  resource_group_id  = module.resource_group.resource_group_id
+  security_group_ids = [ibm_is_security_group.kibana_sg[0].id]
+  subnet_zone_list   = [module.kibana_vpc[0].subnet_zone_list[0]]
+  cloud_service_by_crn = [
+    {
+      crn      = local.elasticsearch_crn
+      vpe_name = local.kibana_es_vpe_name
+    }
+  ]
+}
+
+# Passes TCP through to the VPE gateway's IP, for the Private Path NLB to target. A Private Path NLB cannot target the
+# VPE gateway's reserved IP itself: the API rejects a reserved IP that is bound to an endpoint gateway.
 resource "ibm_is_lb" "kibana_alb" {
   count           = var.enable_kibana_dashboard ? 1 : 0
   name            = "${local.prefix}kibana-alb"
@@ -485,7 +493,7 @@ resource "ibm_is_lb_pool_member" "kibana_alb_pool_member" {
   lb             = ibm_is_lb.kibana_alb[0].id
   pool           = ibm_is_lb_pool.kibana_alb_pool[0].pool_id
   port           = local.kibana_es_port
-  target_address = ibm_is_virtual_endpoint_gateway.kibana_es_vpe[0].ips[0].address
+  target_address = module.kibana_es_vpe[0].vpe_ips[local.kibana_es_vpe_name][0].address
 }
 
 resource "ibm_is_lb_listener" "kibana_alb_listener" {
@@ -543,7 +551,7 @@ resource "ibm_code_engine_allowed_outbound_destination" "kibana_private_path" {
   count                            = var.enable_kibana_dashboard ? 1 : 0
   depends_on                       = [time_sleep.wait_for_kibana_private_path_release]
   project_id                       = module.kibana_code_engine_project[0].project_id
-  name                             = "${local.prefix}kibana-es"
+  name                             = local.kibana_private_path_destination_name
   type                             = "private_path_service_gateway"
   private_path_service_gateway_crn = module.kibana_private_path[0].private_path_crn
   isolation_policy                 = "dedicated"
@@ -558,7 +566,15 @@ resource "time_sleep" "wait_for_kibana_private_path_request" {
   create_duration = "120s"
 }
 
-# The Code Engine project's connection is the only one expected on this dedicated Private Path service.
+# The Code Engine connection reports the VPE gateway it created in Code Engine's VPC (its account and creation time).
+# Read while the connection is still being created, since creation only completes once its request is permitted.
+data "ibm_code_engine_allowed_outbound_destination" "kibana_private_path" {
+  count      = var.enable_kibana_dashboard ? 1 : 0
+  depends_on = [time_sleep.wait_for_kibana_private_path_request]
+  project_id = module.kibana_code_engine_project[0].project_id
+  name       = local.kibana_private_path_destination_name
+}
+
 data "ibm_is_private_path_service_gateway_endpoint_gateway_bindings" "kibana_private_path" {
   count                        = var.enable_kibana_dashboard ? 1 : 0
   depends_on                   = [time_sleep.wait_for_kibana_private_path_request]
@@ -566,14 +582,15 @@ data "ibm_is_private_path_service_gateway_endpoint_gateway_bindings" "kibana_pri
 }
 
 locals {
-  kibana_private_path_bindings = var.enable_kibana_dashboard ? data.ibm_is_private_path_service_gateway_endpoint_gateway_bindings.kibana_private_path[0].endpoint_gateway_bindings : []
-  # The pending request is the one to permit. Once permitted, any binding is fine to reference: the value is ignored
-  # after creation (see ignore_changes below).
-  kibana_private_path_binding_id = try(
-    [for binding in local.kibana_private_path_bindings : binding.id if binding.status == "pending"][0],
-    local.kibana_private_path_bindings[0].id,
-    null
-  )
+  kibana_code_engine_vpe = var.enable_kibana_dashboard ? try(
+    data.ibm_code_engine_allowed_outbound_destination.kibana_private_path[0].status_details[0].endpoint_gateway[0], null
+  ) : null
+  # Only the connection request (endpoint gateway binding) made by that VPE gateway is permitted: same account, same
+  # creation time. Any other request to this Private Path service stays pending.
+  kibana_private_path_binding_id = local.kibana_code_engine_vpe == null ? null : try([
+    for binding in data.ibm_is_private_path_service_gateway_endpoint_gateway_bindings.kibana_private_path[0].endpoint_gateway_bindings :
+    binding.id if binding.account[0].id == local.kibana_code_engine_vpe.account_id && timecmp(binding.created_at, local.kibana_code_engine_vpe.created_at) == 0
+  ][0], null)
 }
 
 resource "ibm_is_private_path_service_gateway_endpoint_gateway_binding_operations" "kibana_private_path" {
@@ -582,11 +599,11 @@ resource "ibm_is_private_path_service_gateway_endpoint_gateway_binding_operation
   endpoint_gateway_binding     = local.kibana_private_path_binding_id
   access_policy                = "permit"
   lifecycle {
-    # The binding list is read again on every plan; only the first approval matters.
+    # The bindings are read again on every plan; only the first approval matters.
     ignore_changes = [endpoint_gateway_binding]
     precondition {
       condition     = local.kibana_private_path_binding_id != null
-      error_message = "No connection request from the Kibana Code Engine project was found on the Kibana Private Path service. Apply again to retry."
+      error_message = "No connection request matching the Kibana Code Engine project's Private Path connection was found on the Kibana Private Path service. Apply again to retry."
     }
   }
 }
@@ -626,27 +643,58 @@ locals {
   }]
 }
 
-module "kibana_code_engine_app" {
+# The TIM code-engine app submodule has no probe inputs, so the app resource is used directly, with a readiness probe:
+# an instance only receives traffic, and the apply only completes, once Kibana has started. Until then (Elasticsearch
+# reachable, saved objects migrated) Kibana answers every route with 503 "Kibana server is not ready yet"; after that
+# its login page returns 200. The status API is not used, since it needs credentials or anonymous access, which would
+# expose Kibana's version and the status of every plugin.
+resource "ibm_code_engine_app" "kibana" {
   count = var.enable_kibana_dashboard ? 1 : 0
   depends_on = [
     ibm_code_engine_allowed_outbound_destination.kibana_private_path,
     ibm_is_private_path_service_gateway_endpoint_gateway_binding_operations.kibana_private_path,
     module.kibana_code_engine_scripts,
   ]
-  source          = "terraform-ibm-modules/code-engine/ibm//modules/app"
-  version         = "4.9.17"
-  project_id      = module.kibana_code_engine_project[0].project_id
-  name            = "${local.prefix}kibana"
-  image_reference = var.kibana_image_digest != null ? "${var.kibana_image}@${var.kibana_image_digest}" : "${var.kibana_image}:${var.kibana_version}"
-  image_port      = 5601
-  run_commands    = ["/bin/bash", "${local.kibana_scripts_dir}/kibana-start.sh"]
-  run_volume_mounts = [{
+  project_id              = module.kibana_code_engine_project[0].project_id
+  name                    = "${local.prefix}kibana"
+  image_reference         = var.kibana_image_digest != null ? "${var.kibana_image}@${var.kibana_image_digest}" : "${var.kibana_image}:${var.kibana_version}"
+  image_port              = var.kibana_image_port
+  run_commands            = ["/bin/bash", "${local.kibana_scripts_dir}/kibana-start.sh"]
+  managed_domain_mappings = var.kibana_visibility
+  # A single instance: Kibana sessions are not shared between instances without a common encryption key.
+  scale_min_instances = 1
+  scale_max_instances = 1
+  scale_cpu_limit     = "1"
+  scale_memory_limit  = "4G"
+
+  probe_readiness {
+    type              = "http"
+    path              = "/login"
+    port              = var.kibana_image_port
+    initial_delay     = 10
+    interval          = 10
+    timeout           = 5
+    failure_threshold = 10
+  }
+
+  run_volume_mounts {
     mount_path = local.kibana_scripts_dir
     reference  = module.kibana_code_engine_scripts[0].name
     type       = "config_map"
-  }]
-  run_env_variables = concat(local.kibana_secret_env, [
-    for name, value in {
+  }
+
+  dynamic "run_env_variables" {
+    for_each = local.kibana_secret_env
+    content {
+      type      = run_env_variables.value.type
+      name      = run_env_variables.value.name
+      key       = run_env_variables.value.key
+      reference = run_env_variables.value.reference
+    }
+  }
+
+  dynamic "run_env_variables" {
+    for_each = {
       ES_HOSTNAME           = local.kibana_es_hostname
       ES_PORT               = tostring(local.kibana_es_port)
       PRIVATE_PATH_ENDPOINT = local.kibana_private_path_endpoint
@@ -654,16 +702,12 @@ module "kibana_code_engine_app" {
       # Code Engine doesn't restart an app when a mounted config map changes, so this rolls out script changes.
       KIBANA_SCRIPTS_HASH = sha256(join("", values(module.kibana_code_engine_scripts[0].data)))
       SERVER_HOST         = "0.0.0.0"
-      } : {
-      type  = "literal"
-      name  = name
-      value = value
+      SERVER_PORT         = tostring(var.kibana_image_port)
     }
-  ])
-  # A single instance: Kibana sessions are not shared between instances without a common encryption key.
-  scale_min_instances     = 1
-  scale_max_instances     = 1
-  scale_cpu_limit         = "1"
-  scale_memory_limit      = "4G"
-  managed_domain_mappings = var.kibana_visibility
+    content {
+      type  = "literal"
+      name  = run_env_variables.key
+      value = run_env_variables.value
+    }
+  }
 }

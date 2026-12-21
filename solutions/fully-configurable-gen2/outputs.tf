@@ -76,7 +76,7 @@ output "next_step_secondary_url" {
 
 output "kibana_url" {
   description = "Kibana dashboard URL. Which endpoint this is depends on `kibana_visibility`."
-  value       = var.enable_kibana_dashboard ? module.kibana_code_engine_app[0].endpoint : null
+  value       = var.enable_kibana_dashboard ? ibm_code_engine_app.kibana[0].endpoint : null
 }
 
 output "kibana_credentials" {

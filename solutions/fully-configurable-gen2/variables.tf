@@ -393,8 +393,8 @@ variable "kibana_image" {
 
 variable "kibana_version" {
   type        = string
-  description = "The Kibana image tag to deploy, as a full release version such as `8.19.23`. It must have the same major and minor version as the Elasticsearch instance, otherwise Kibana does not start (its startup log reports the mismatch). Ignored if `kibana_image_digest` is set. This value is used only when `enable_kibana_dashboard` is set to true."
-  default     = "8.19.23"
+  description = "The Kibana image tag to deploy, as a full release version such as `8.19.23`. It must have the same major and minor version as the Elasticsearch instance, otherwise Kibana does not start (its startup log reports the mismatch). The default is the latest release for the current Gen2 Elasticsearch version and is kept up to date by Renovate. Ignored if `kibana_image_digest` is set. This value is used only when `enable_kibana_dashboard` is set to true. [Learn more](https://www.elastic.co/support/matrix#matrix_compatibility)."
+  default     = "8.19.23" # datasource: docker.elastic.co/kibana/kibana
   validation {
     condition     = can(regex("^[0-9]+\\.[0-9]+\\.[0-9]+$", var.kibana_version))
     error_message = "The value of kibana_version must be a full release version, for example '8.19.23'."
@@ -409,6 +409,12 @@ variable "kibana_image_digest" {
     condition     = var.kibana_image_digest == null || can(regex("^sha256:", var.kibana_image_digest))
     error_message = "If provided, the value of kibana_image_digest must start with 'sha256:'."
   }
+}
+
+variable "kibana_image_port" {
+  description = "Specify the port number used to connect to the Kibana service exposed by the container image. Default port is 5601 and it is only applicable if `enable_kibana_dashboard` is true"
+  type        = number
+  default     = 5601
 }
 
 variable "kibana_visibility" {
