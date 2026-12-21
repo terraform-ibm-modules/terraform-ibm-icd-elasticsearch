@@ -393,8 +393,8 @@ variable "kibana_image" {
 
 variable "kibana_version" {
   type        = string
-  description = "The Kibana image tag to deploy, as a full release version such as `8.19.23`. It must have the same major and minor version as the Elasticsearch instance, otherwise Kibana does not start (its startup log reports the mismatch). The default is the latest release for the current Gen2 Elasticsearch version and is kept up to date by Renovate. Ignored if `kibana_image_digest` is set. This value is used only when `enable_kibana_dashboard` is set to true. [Learn more](https://www.elastic.co/support/matrix#matrix_compatibility)."
-  default     = "8.19.23" # datasource: docker.elastic.co/kibana/kibana
+  description = "The Kibana image tag to deploy, as a full release version such as `8.19.23`. It must have the same major and minor version as the Elasticsearch instance, otherwise Kibana does not start (its startup log reports the mismatch). The default is the latest release for the current Gen2 Elasticsearch version. Ignored if `kibana_image_digest` is set. This value is used only when `enable_kibana_dashboard` is set to true. [Learn more](https://www.elastic.co/support/matrix#matrix_compatibility)."
+  default     = "8.19.23"
   validation {
     condition     = can(regex("^[0-9]+\\.[0-9]+\\.[0-9]+$", var.kibana_version))
     error_message = "The value of kibana_version must be a full release version, for example '8.19.23'."

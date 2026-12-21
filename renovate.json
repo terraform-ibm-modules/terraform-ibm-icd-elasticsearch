@@ -1,21 +1,4 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["github>terraform-ibm-modules/common-dev-assets:commonRenovateConfig"],
-  "customManagers": [
-    {
-      "customType": "regex",
-      "description": "Update the default Kibana version of the fully-configurable-gen2 DA",
-      "managerFilePatterns": ["/^solutions/fully-configurable-gen2/variables\\.tf$/"],
-      "datasourceTemplate": "docker",
-      "matchStrings": ["default\\s*=\\s*\"(?<currentValue>[0-9.]+)\"\\s*# datasource: (?<depName>[^\\s]+)"]
-    }
-  ],
-  "packageRules": [
-    {
-      "description": "Kibana must have the same major and minor version as the Gen2 Elasticsearch instance (8.19), so only take 8.19 patch releases",
-      "matchDatasources": ["docker"],
-      "matchPackageNames": ["docker.elastic.co/kibana/kibana"],
-      "allowedVersions": "/^8\\.19\\.[0-9]+$/"
-    }
-  ]
+  "extends": ["github>terraform-ibm-modules/common-dev-assets:commonRenovateConfig"]
 }
