@@ -22,12 +22,28 @@ if [ -z "$PP_IP" ]; then
 fi
 
 ES_URL="https://${ES_HOSTNAME}:${ES_PORT}"
-# Retried, since a new credential's IAM access can lag behind its Terraform resource reporting as created.
-# --fail turns HTTP errors (for example a transient 401) into failures so they are retried too.
-CURL=(curl -sS --fail --retry 30 --retry-delay 10 --retry-all-errors --connect-timeout 10 --resolve "${ES_HOSTNAME}:${ES_PORT}:${PP_IP}")
+
+# Calls Elasticsearch with the Manager credential. Retried for about 5 minutes, since a new credential's IAM access can
+# lag behind its Terraform resource reporting as created. --fail turns HTTP errors (for example a transient 401) into
+# failures so they are retried too. The retries are done here rather than with curl's --retry-all-errors, which the
+# curl in older Kibana images (for example 8.0) does not support.
+es_curl() {
+  local attempt
+  for attempt in $(seq 1 30); do
+    if curl -sS --fail --connect-timeout 10 --resolve "${ES_HOSTNAME}:${ES_PORT}:${PP_IP}" -u "${ES_ADMIN_USERNAME}:${ES_ADMIN_PASSWORD}" "$@"; then
+      return 0
+    fi
+    log "Elasticsearch request failed, retrying in 10s (${attempt}/30)" >&2
+    sleep 10
+  done
+  return 1
+}
 
 # Kibana must run the same major.minor version as Elasticsearch.
-ES_VERSION="$("${CURL[@]}" -u "${ES_ADMIN_USERNAME}:${ES_ADMIN_PASSWORD}" "${ES_URL}/" | sed -n 's/.*"number" *: *"\([^"]*\)".*/\1/p')"
+ES_VERSION="$(es_curl "${ES_URL}/" | sed -n 's/.*"number" *: *"\([^"]*\)".*/\1/p')" || {
+  log "ERROR: could not get the version of Elasticsearch at ${ES_URL}."
+  exit 1
+}
 KIBANA_VERSION="$(sed -n 's/.*"version" *: *"\([^"]*\)".*/\1/p' /usr/share/kibana/package.json | head -1)"
 log "Elasticsearch version ${ES_VERSION}, Kibana version ${KIBANA_VERSION}"
 if [ "$(echo "$ES_VERSION" | cut -d. -f1-2)" != "$(echo "$KIBANA_VERSION" | cut -d. -f1-2)" ]; then
@@ -37,7 +53,7 @@ fi
 
 # The Manager credential maps to ibm_admin_role, which cannot manage the restricted .kibana* indices Kibana's own
 # backend needs. So Kibana authenticates as the reserved kibana_system user, whose password is set here.
-"${CURL[@]}" -o /dev/null -u "${ES_ADMIN_USERNAME}:${ES_ADMIN_PASSWORD}" -X PUT "${ES_URL}/_security/user/kibana_system/_password" \
+es_curl -o /dev/null -X PUT "${ES_URL}/_security/user/kibana_system/_password" \
   -H 'Content-Type: application/json' -d "{\"password\":\"${ELASTICSEARCH_PASSWORD}\"}"
 log "kibana_system password set"
 
