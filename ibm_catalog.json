@@ -742,19 +742,11 @@
               "key": "elasticsearch_version",
               "options": [
                 {
-                  "displayname": "9.4",
-                  "value": "9.4"
-                },
-                {
-                  "displayname": "9.1",
-                  "value": "9.1"
-                },
-                {
-                  "displayname": "8.19",
-                  "value": "8.19"
+                  "displayname": "8.0",
+                  "value": "8.0"
                 }
               ],
-              "default_value": "9.4"
+              "default_value": "8.0"
             },
             {
               "key": "name"
